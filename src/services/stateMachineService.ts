@@ -108,10 +108,6 @@ export function validateSubmissionTransition(
   actorRole: string
 ): { allowed: boolean; error?: string } {
   const fromStatus = submission.status;
-  if (fromStatus === toStatus) {
-    return { allowed: true };
-  }
-
   const campaign = db.campaigns.find(c => c.id === submission.campaignId);
   if (!campaign) {
     return { allowed: false, error: "Associated campaign not found." };
@@ -123,6 +119,8 @@ export function validateSubmissionTransition(
   if (!isCreator && !isAdmin) {
     return { allowed: false, error: "Only the campaign creator or an authorized administrator can review a submission." };
   }
+
+  if (fromStatus === toStatus) return { allowed: true };
 
   // A clipper cannot approve their own submission
   if (submission.clipperId === actorUserId && toStatus === "Approved") {

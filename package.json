@@ -4,12 +4,14 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "node --import tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx src/test-financial-ledger.ts && tsx src/test-payments-kyc.ts && tsx src/test-database.ts && tsx src/test-razorpay-integration.ts && tsx src/test-razorpay-webhooks.ts && tsx src/test-payment-reconciliation.ts"
+    "test": "node --import tsx src/test-financial-ledger.ts && node --import tsx src/test-payments-kyc.ts && node --import tsx src/test-database.ts && node --import tsx src/test-razorpay-integration.ts && node --import tsx src/test-razorpay-webhooks.ts && node --import tsx src/test-payment-reconciliation.ts",
+    "demo": "node scripts/demo.mjs",
+    "test:workflow": "node --test tests/demo-workflow.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

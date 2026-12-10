@@ -1,254 +1,72 @@
-<p align="center">
-  <img src="docs/logo.svg" alt="QUOR Logo" width="140">
-</p>
+# QUOR
 
-<h1 align="center">QUOR</h1>
+**A clip marketplace with an escrow ledger you can follow from campaign budget to payout.**
 
-<p align="center">
-  <strong>India's Decentralized Marketplace for Viral Video Marketing</strong>
-</p>
+Creators fund a campaign and set a price per 1,000 views. Clippers submit a published video link. The creator reviews it, and approved work can earn a share of the campaign budget. The local demo shows all three roles without a gateway account, social API keys or real money.
 
-<p align="center">
-  Connect creators with professional video clippers through secure, performance-based campaigns.
-</p>
+[Run the demo](#run-the-demo) · [Walkthrough](#four-minute-walkthrough) · [Architecture](#architecture) · [Test the ledger](#tests)
 
-<p align="center">
-  <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react" />
-  <img src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white" />
-  <img src="https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white" />
-  <img src="https://img.shields.io/badge/Express-000000?logo=express" />
-  <img src="https://img.shields.io/badge/TailwindCSS-06B6D4?logo=tailwindcss&logoColor=white" />
-</p>
+## Run the demo
 
----
+Use Node.js 22+ and npm. These commands work in Windows PowerShell, macOS and Linux:
 
-# 🚀 About QUOR
-
-QUOR is India's decentralized marketplace built to transform creator marketing through secure, performance-driven collaborations.
-
-The platform connects creators and brands with professional video clippers, enabling high-impact short-form marketing campaigns while ensuring transparent payouts based on verified organic performance.
-
-By combining secure campaign management, escrow protection, and analytics, QUOR creates a trusted ecosystem where creators pay only for real results and clippers earn fairly for quality content.
-
----
-
-# ✨ Core Features
-
-## 👨💻 Creator Dashboard
-
-- Launch marketing campaigns
-- Upload campaign assets
-- Define campaign rewards
-- Monitor campaign performance
-- Manage campaign budget
-
----
-
-## 🎬 Clipper Dashboard
-
-- Discover active campaigns
-- Download campaign assets
-- Submit published clips
-- Track campaign status
-- Monitor earnings
-
----
-
-## 🔒 Secure Marketplace
-
-- Secure escrow workflow
-- Transparent reward system
-- Verified organic performance
-- Protected campaign lifecycle
-- Secure payout management
-
----
-
-## 📊 Analytics
-
-- Campaign insights
-- Performance tracking
-- Creator dashboard analytics
-- Earnings overview
-- Administrative reporting
-
----
-
-# ⚙️ How It Works
-
-### 1️⃣ Create Campaign
-
-Creators launch a campaign by defining objectives, rewards, and campaign requirements.
-
-↓
-
-### 2️⃣ Join Campaign
-
-Professional clippers browse and participate in available campaigns.
-
-↓
-
-### 3️⃣ Publish Content
-
-Clippers create engaging short-form videos using campaign assets.
-
-↓
-
-### 4️⃣ Performance Verification
-
-Campaign performance is securely verified before rewards become eligible.
-
-↓
-
-### 5️⃣ Reward Distribution
-
-Qualified participants receive transparent performance-based payouts.
-
----
-
-# 🌟 Why QUOR?
-
-✅ Secure Marketplace
-
-✅ Performance-Based Rewards
-
-✅ Verified Organic Views
-
-✅ Creator & Clipper Ecosystem
-
-✅ Transparent Campaign Management
-
-✅ Analytics Dashboard
-
-✅ Scalable Infrastructure
-
----
-
-# 🛠 Tech Stack
-
-### Frontend
-
-- React
-- TypeScript
-- Tailwind CSS
-- Vite
-
-### Backend
-
-- Node.js
-- Express
-
-### Database
-
-- Supabase
-
-### Authentication
-
-- Secure Authentication
-
----
-
-# 📁 Project Structure
-
-```text
-src/
-components/
-pages/
-hooks/
-services/
-assets/
-public/
-docs/
+```sh
+git clone --branch quor-demo-workflow https://github.com/Himesh94raj/QUOR.git
+cd QUOR
+npm ci
+npm run demo
 ```
 
----
+Open **http://127.0.0.1:3000**. No `.env` is needed. If port 3000 is busy, use `$env:PORT=3100; npm run demo` in PowerShell or `PORT=3100 npm run demo` in a Unix shell.
 
-# 🚀 Getting Started
+| Role | Demo sign-in |
+| --- | --- |
+| Creator | `creator@quor.demo` |
+| Clipper | `clipper@quor.demo` |
+| Admin | `admin@quor.demo` |
 
-### Clone Repository
+All three use `quor-local-demo`. They are synthetic accounts for the loopback-only demo, never credentials for a public deployment. The demo saves its state in `.quor-demo/database.json`, separate from the existing app. To start over, stop the demo and rename `.quor-demo` before restarting.
 
-```bash
-git clone https://github.com/yourusername/QUOR.git
+## Four-minute walkthrough
+
+1. **Creator:** open the wallet, add ₹2,000 in demo funds, and launch a YouTube campaign for ₹1,500 with a ₹1,000 CPM. The campaign locks ₹1,500 and the wallet keeps ₹500.
+2. **Clipper:** find the campaign and submit a YouTube Shorts URL such as `https://www.youtube.com/shorts/DEFabc12345`. The demo checks the URL format; it does not fetch or publish the clip. The seeded clipper is already demo-verified.
+3. **Creator:** open the campaign and approve the submission. Approval alone does not award money.
+4. **Admin:** select **Record 1,000 demo views per approved clip**. That credits ₹800 to the clipper, records ₹200 as the platform share, and leaves ₹500 in escrow. Running the action again does not pay the clip twice.
+5. **Clipper → Admin:** request a ₹500 withdrawal from the clipper dashboard, then mark it complete in the admin payout queue. The clipper has ₹300 available. No bank or UPI transfer takes place.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    C["Creator"] --> A["React dashboard"]
+    B["Clipper"] --> A
+    D["Admin"] --> A
+    A --> E["Express API • JWT and role checks"]
+    E --> F["Campaign and submission workflow"]
+    F --> G["Escrow and payout ledger"]
+    G --> H[("Isolated local JSON in demo mode")]
 ```
 
-### Install Dependencies
+- **Client:** React, TypeScript, Vite and Tailwind CSS.
+- **API:** Express, Zod request validation and role-checked routes. Creators see their own submissions; clippers see their own earnings.
+- **Ledger:** Records wallet funding, escrow locks, 80/20 view allocation and withdrawal transitions. The dashboard displays recorded earnings rather than estimating them from a fixed CPM.
+- **Storage:** The demo uses a single process and a local JSON file. The existing hosted code includes Supabase repositories and Razorpay checkout; those integrations are not required or exercised by this local workflow.
 
-```bash
-npm install
-```
+## Tests
 
-### Configure Environment
-
-Create a `.env` file based on `.env.example`.
-
-```env
-PORT=
-DATABASE_URL=
-AUTH_PROVIDER=
-API_KEYS=
-```
-
-### Start Development
-
-```bash
-npm run dev
-```
-
-### Production Build
-
-```bash
+```sh
+npm run lint
 npm run build
+npm run test:workflow
 ```
 
----
+The workflow test starts a real local HTTP server and writes to a temporary synthetic database. It checks rejection of an unfunded campaign, duplicate clip submission, role restrictions, the 80/20 split, escrow limits on two approved submissions, replay protection, and simultaneous withdrawal requests against the same balance.
 
-# 📸 Preview
+## Deployment status
 
-> Add screenshots of your Landing Page, Creator Dashboard, Clipper Dashboard, and Analytics here.
+This branch is a portfolio demo, not a live payments launch. The demo uses simulated views, credits and payouts, and must remain on loopback. Keep real identity documents and banking details out of it. A real deployment needs authenticated platform metrics, a persistent transactional ledger for all money movements, a payout provider, privacy controls, and a separate review of existing data and credentials.
 
----
+Hosted configuration uses Supabase server credentials, a strong `JWT_SECRET`, and a privately provisioned owner account. See [the environment template](.env.example); never commit populated values.
 
-# 🗺 Roadmap
-
-- AI Campaign Recommendations
-- AI Video Quality Insights
-- Mobile Application
-- Advanced Analytics
-- Referral Program
-- Multi-platform Campaign Support
-
----
-
-# 🤝 Contributing
-
-QUOR is currently under active development.
-
-External contributions are not being accepted at this time.
-
-For collaboration or partnership opportunities, please contact the project owner.
-
----
-
-# 📜 License
-
-**Copyright © 2026 QUOR. All Rights Reserved.**
-
-This repository is provided for demonstration and portfolio purposes only.
-
-No part of this software may be copied, modified, redistributed, reverse engineered, or used commercially without prior written permission from the owner.
-
----
-
-# 📬 Contact
-
-**Website:** Coming Soon
-
-**Email:** support@quor.in
-
----
-
-<p align="center">
-
-### Built for the Next Generation of the Creator Economy.
-
-</p>
+**Copyright © 2026 QUOR. All rights reserved.**
