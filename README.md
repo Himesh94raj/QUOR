@@ -11,7 +11,7 @@ Creators fund a campaign and set a price per 1,000 views. Clippers submit a publ
 Use Node.js 22+ and npm. These commands work in Windows PowerShell, macOS and Linux:
 
 ```sh
-git clone https://github.com/Himesh94raj/QUOR.git
+git clone --branch quor-demo-workflow https://github.com/Himesh94raj/QUOR.git
 cd QUOR
 npm ci
 npm run demo
