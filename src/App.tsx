@@ -1,3 +1,4 @@
+import type { ClipperBalance } from "./types";
 import React, { useState, useEffect } from "react";
 import { 
   User, ClipperProfile, CreatorProfile, Campaign, Submission, 
@@ -22,6 +23,17 @@ import {
 export default function App() {
   // Session States
   const [user, setUser] = useState<User | null>(null);
+  const [demoMode, setDemoMode] = useState(false);
+  const [simulating, setSimulating] = useState(false);
+  const [clipperBalance, setClipperBalance] = useState<ClipperBalance | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API_BASE}/api/health`, { signal: controller.signal })
+      .then(res => res.ok ? res.json() : null)
+      .then(info => setDemoMode(info?.demo === true))
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
   const [authToken, setAuthToken] = useState<string>("");
   const [clipperProfile, setClipperProfile] = useState<ClipperProfile | null>(null);
   const [creatorProfile, setCreatorProfile] = useState<CreatorProfile | null>(null);
@@ -91,7 +103,7 @@ export default function App() {
   const [campaignSubmissions, setCampaignSubmissions] = useState<Submission[]>([]);
 
   // Clipper Dynamic Analytics & submission trackers
-  const [mySubmissions, setMySubmissions] = useState<Submission[]>([]);
+  const [mySubmissions, setMySubmissions] = useState<(Submission & { recordedEarnings?: number })[]>([]);
   const [myWithdrawals, setMyWithdrawals] = useState<PayoutRequest[]>([]);
   const [walletTxLogs, setWalletTxLogs] = useState<WalletTransaction[]>([]);
 
@@ -174,6 +186,7 @@ export default function App() {
       localStorage.removeItem("quor_token");
       setAuthToken("");
       setClipperProfile(null);
+      setClipperBalance(null);
       setCreatorProfile(null);
     }
   }, [user]);
@@ -258,6 +271,14 @@ export default function App() {
   const fetchClipperStats = async () => {
     if (!user || user.role !== "clipper") return;
     try {
+      const balanceRes = await fetch(`${API_BASE}/api/clipper/profile`, {
+        headers: { ...getAuthHeader() }
+      });
+      if (balanceRes.ok) {
+        const { balance } = await balanceRes.json();
+        setClipperBalance(balance || null);
+      }
+
       // Get my submissions
       const subRes = await fetch(`${API_BASE}/api/submissions/my`, {
         headers: { ...getAuthHeader() }
@@ -334,6 +355,20 @@ export default function App() {
         return;
       }
 
+      if (demoMode) {
+        const res = await fetch(`${API_BASE}/api/demo/funds`, {
+          method: "POST", headers: { "Content-Type": "application/json", ...getAuthHeader() },
+          body: JSON.stringify({ amountPaise }),
+        });
+        const result = await res.json();
+        if (!res.ok) throw new Error(result.error || "Could not add demo funds.");
+        setCreatorProfile(result.profile);
+        setShowDepositModal(false);
+        setDepositing(false);
+        showToast(`Added ₹${amountPaise / 100} in demo funds. No money was charged.`);
+        return;
+      }
+
       // Requirement 4: If Razorpay script is missing, fail visibly with exact error message
       if (!(window as any).Razorpay) {
         showToast("Razorpay Checkout is unavailable. Payment was NOT processed.", "error");
@@ -360,7 +395,8 @@ export default function App() {
       const orderId = order.id;
 
       // 2. Open Razorpay checkout modal (Only in real Razorpay mode)
-      const keyId = (import.meta.env.VITE_RAZORPAY_KEY_ID as string) || "rzp_test_TGwV4IG0QQsWn0";
+      const keyId = import.meta.env.VITE_RAZORPAY_KEY_ID as string | undefined;
+      if (provider !== "razorpay" || !keyId) throw new Error("Online checkout is not configured.");
 
       const options = {
         key: keyId,
@@ -729,24 +765,21 @@ export default function App() {
     }
   };
 
-  // CRON VIEWS RUNNER SIMULATOR (extremely interactive)
   const triggerSimulateCronViews = async () => {
+    setSimulating(true);
     try {
-      const res = await fetch(`${API_BASE}/api/cron/track-views`, { method: "POST" });
+      const res = await fetch(`${API_BASE}/api/cron/track-views`, {
+        method: "POST", headers: { ...getAuthHeader() },
+      });
       const data = await res.json();
-      showToast(`Dynamic Views Tracker: ${data.message} ${data.updatedClipsCount > 0 ? `Registered new views split across ${data.updatedClipsCount} clips!` : 'Pending active verified submissions.'}`, "success");
-      
-      // Reload stats
+      if (!res.ok) throw new Error(data.error || "Could not record demo views.");
+      showToast(data.message);
       fetchPlatformStats();
-      if (user?.role === "clipper") fetchClipperStats();
-      if (user?.role === "creator") {
-        fetchCreatorCampaigns();
-        if (selectedCampaign) {
-          viewCampaignDetail(selectedCampaign);
-        }
-      }
-    } catch (e) {
-      showToast("View tracking simulation error.", "error");
+      loadAdminQueue();
+    } catch (error: any) {
+      showToast(error.message || "Could not record demo views.", "error");
+    } finally {
+      setSimulating(false);
     }
   };
 
@@ -827,15 +860,10 @@ export default function App() {
     return "";
   };
 
-  // CALCULATE CLIPPER BALANCES
-  const clipperApprovedSubs = mySubmissions.filter(s => s.status === "Approved");
-  let totalClipperEarned = 0;
-  clipperApprovedSubs.forEach(sub => {
-    // We fetch related campaign CPM dynamically or mock 200 base
-    totalClipperEarned += (sub.views / 1000) * (200 * 0.8); // fallback ₹160 net CPM if no campaign mapped
-  });
-  const totalClipperWithdrawn = myWithdrawals.filter(p => p.status === "Completed").reduce((sum, p) => sum + p.amount, 0);
-  const clipperPendingWithdrawing = myWithdrawals.filter(p => p.status === "Processing").reduce((sum, p) => sum + p.amount, 0);
+  const totalClipperEarned = clipperBalance?.totalEarned ?? 0;
+  const totalClipperWithdrawn = clipperBalance?.totalWithdrawn ?? 0;
+  const availableClipperBalance = clipperBalance?.availableBalance ?? 0;
+  const clipperPendingWithdrawing = clipperBalance?.pendingWithdrawal ?? 0;
 
   return (
     <div className="min-h-screen bg-[#080b13] flex flex-col justify-between">
@@ -865,6 +893,13 @@ export default function App() {
         onOpenDeposit={() => setShowDepositModal(true)}
       />
 
+
+      {demoMode && (
+        <aside className="mx-auto mt-4 w-full max-w-7xl border-y border-cyan-500/20 bg-cyan-950/30 px-5 py-3 text-xs text-cyan-100">
+          <strong>Local demo:</strong> Views, wallet funds and payouts are simulated. Do not use real identity or payment information.
+          {!user && <span> Sign in as creator@quor.demo, clipper@quor.demo, or admin@quor.demo with password <code>quor-local-demo</code>.</span>}
+        </aside>
+      )}
 
       {/* MAIN LAYOUT GATEWAY */}
       <main className="flex-grow py-8 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8">
@@ -1352,7 +1387,7 @@ export default function App() {
 
                     <div className="bg-[#1d273d] border border-cyan-500/20 rounded-2xl p-5">
                       <span className="text-[10px] text-cyan-400 font-mono block">REDEEMABLE CASH</span>
-                      <strong className="text-cl font-black text-cyan-400 font-display">₹{(totalClipperEarned - totalClipperWithdrawn - clipperPendingWithdrawing).toFixed(2)}</strong>
+                      <strong className="text-cl font-black text-cyan-400 font-display">₹{(availableClipperBalance).toFixed(2)}</strong>
                     </div>
 
                     <div className="bg-[#111625] border border-gray-800 rounded-2xl p-5">
@@ -1368,7 +1403,7 @@ export default function App() {
                     <div className="space-y-2">
                       <h4 className="text-sm font-bold text-white">How do view increments log?</h4>
                       <p className="text-xs text-gray-400 leading-relaxed max-w-lg">
-                        Once you link active Reels and Shorts URLs and creators approve them, view trackers calculate CPM payouts automatically. Run the "Simulate Views Tracker Cron" simulator button at the top to accelerate dummy metrics and log earnings.
+                        After a creator approves your clip, recorded earnings appear here. In demo mode, the admin records simulated views from the admin dashboard.
                       </p>
                     </div>
                     <button 
@@ -1443,8 +1478,7 @@ export default function App() {
                         </thead>
                         <tbody className="divide-y divide-gray-850">
                           {mySubmissions.map(sub => {
-                            // CPM calculation representing ₹160 net share if campaign CPM is standard 200
-                            const subEarned = (sub.views / 1000) * (200 * 0.8);
+                            const subEarned = sub.recordedEarnings;
                             return (
                               <tr key={sub.id} className="hover:bg-slate-900/30">
                                 <td className="py-4 px-4 font-bold text-white max-w-[160px] truncate">{sub.campaignTitle}</td>
@@ -1458,7 +1492,7 @@ export default function App() {
                                   {sub.feedback && <span className="block text-[9px] text-gray-500 mt-1 max-w-[140px] truncate">{sub.feedback}</span>}
                                 </td>
                                 <td className="py-4 px-4 text-right font-mono text-gray-300 font-bold">{sub.views.toLocaleString()}</td>
-                                <td className="py-4 px-4 text-right font-mono text-emerald-400 font-bold">₹{subEarned.toFixed(2)}</td>
+                                <td className="py-4 px-4 text-right font-mono text-emerald-400 font-bold">{subEarned === undefined ? "—" : `₹${subEarned.toFixed(2)}`}</td>
                               </tr>
                             );
                           })}
@@ -2220,6 +2254,12 @@ export default function App() {
                 >
                   Stats Ledger
                 </button>
+                {demoMode && (
+                  <button type="button" disabled={simulating} onClick={triggerSimulateCronViews}
+                    className="rounded-xl px-4 py-2.5 text-left font-semibold text-cyan-300 hover:bg-cyan-950/50 disabled:opacity-50">
+                    {simulating ? "Recording demo views…" : "Record 1,000 demo views per approved clip"}
+                  </button>
+                )}
                 <button 
                   onClick={() => setRoute("/admin/users")}
                   className={`text-left px-4 py-2.5 rounded-xl font-semibold transition-all ${
@@ -2566,7 +2606,7 @@ export default function App() {
                 </div>
 
                 <div className="bg-[#131b2d] p-3 rounded-xl border border-gray-850/60 font-mono text-[10px] text-gray-400 leading-normal">
-                  🔐 Gateways: Simulated RazorPay API interface configured. Funds are immediately debited to drive active campaigns escrow logs.
+                  {demoMode ? "Only demo credits are added. No payment or bank transfer occurs." : "Your balance updates only after checkout is successfully verified."}
                 </div>
 
                 <div className="flex justify-end gap-3 pt-2 border-t border-gray-900 mt-4">
@@ -2588,7 +2628,7 @@ export default function App() {
                         <span>Depositing...</span>
                       </>
                     ) : (
-                      <span>Complete Deposit</span>
+                      <span>{demoMode ? "Add demo funds" : "Continue to checkout"}</span>
                     )}
                   </button>
                 </div>

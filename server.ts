@@ -1,3 +1,4 @@
+import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import path from "path";
@@ -9,9 +10,7 @@ import { z } from "zod";
 import rateLimit from "express-rate-limit";
 import { createServer as createViteServer } from "vite";
 import { createClient } from "@supabase/supabase-js";
-import dotenv from "dotenv";
-
-dotenv.config();
+import { randomBytes, randomUUID } from "node:crypto";
 import { DbSchema, User, Campaign, Submission, ClipperProfile, CreatorProfile, WalletTransaction, PayoutRequest, ContactMessage, FinancialLedgerEntry, ClipperBalance, ViewPayoutEvent, AuditEvent, FraudEvent, PaymentRecord } from "./src/types.js";
 import {
   detectPlatform,
@@ -45,27 +44,33 @@ import { webhookEventRepository } from "./src/services/webhookEventRepository.js
 import { runPaymentReconciliation } from "./src/services/paymentReconciliation.js";
 
 
-const FILE_PATH = path.join(process.cwd(), "database.json");
+const DEMO = process.env.QUOR_DEMO === "1";
+const DEMO_PASSWORD = "quor-local-demo";
+const FILE_PATH = DEMO
+  ? path.resolve(process.env.QUOR_DB_PATH || ".quor-demo/database.json")
+  : path.resolve(process.env.QUOR_DB_PATH || "database.json");
 
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-if (!supabaseUrl) {
-  throw new Error("Missing SUPABASE_URL environment variable.");
+if (DEMO) {
+  process.env.OWNER_EMAIL = "admin@quor.demo";
+  if (dbProvider !== "json" || (process.env.PAYMENT_PROVIDER || "mock") !== "mock" ||
+      (process.env.KYC_PROVIDER || "mock") !== "mock" ||
+      FILE_PATH === path.resolve("database.json")) {
+    throw new Error("Demo mode requires isolated JSON storage and mock providers.");
+  }
+} else if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+  throw new Error("Configure Supabase or start the isolated demo with npm run demo.");
 }
-if (!supabaseKey) {
-  throw new Error("Missing SUPABASE_SERVICE_ROLE_KEY environment variable.");
+
+const supabase = createClient(
+  DEMO ? "https://unused.example.org" : process.env.SUPABASE_URL!,
+  DEMO ? "unused-demo-key" : process.env.SUPABASE_SERVICE_ROLE_KEY!
+);
+
+const configuredSecret = process.env.JWT_SECRET ?? "";
+if (!DEMO && configuredSecret.length < 32) {
+  throw new Error("JWT_SECRET must contain at least 32 characters.");
 }
-
-const supabase = createClient(supabaseUrl, supabaseKey);
-
-console.log("========== SUPABASE DEBUG ==========");
-console.log("SUPABASE URL:", supabaseUrl);
-console.log("SERVICE ROLE PRESENT:", !!supabaseKey);
-console.log("SERVICE ROLE PREFIX:", supabaseKey ? supabaseKey.substring(0, 20) : "MISSING");
-console.log("====================================");
-
-const JWT_SECRET = process.env.JWT_SECRET || "use-a-long-random-secret-value";
+const JWT_SECRET = DEMO ? randomBytes(32).toString("hex") : configuredSecret;
 
 // Rate limiter for login endpoints (max 5 login attempts per IP per 15 mins)
 const loginRateLimiter = rateLimit({
@@ -131,6 +136,7 @@ let isSyncing = false;
 
 // Async helper to sync to Supabase
 const syncToSupabase = async (db: DbSchema) => {
+  if (DEMO) return;
   if (isSyncing) {
     console.log("Supabase Sync: Skipping execution because a sync is already in progress to prevent race conditions.");
     return;
@@ -461,7 +467,10 @@ const syncToSupabase = async (db: DbSchema) => {
 
 // Helper to write database
 const saveDb = (db: DbSchema) => {
-  fs.writeFileSync(FILE_PATH, JSON.stringify(db, null, 2), "utf8");
+  fs.mkdirSync(path.dirname(FILE_PATH), { recursive: true });
+  const temp = FILE_PATH + ".tmp";
+  fs.writeFileSync(temp, JSON.stringify(db, null, 2), { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(temp, FILE_PATH);
   syncToSupabase(db).catch(err => {
     console.error("Supabase async backup trigger failed:", err);
   });
@@ -611,7 +620,7 @@ function runFinancialMigration(db: DbSchema) {
   }
 
   // 2. Map old wallet history to ledger
-  if (db.walletHistory) {
+  if (!DEMO && db.walletHistory) {
     for (const tx of db.walletHistory) {
       const refId = `migrated-tx-${tx.id}`;
       const alreadyExists = db.financialLedger.some(e => e.referenceId === refId);
@@ -760,7 +769,21 @@ function maskPan(pan: string): string {
 const loadDb = (): DbSchema => {
   let db: DbSchema;
 
-  if (!fs.existsSync(FILE_PATH)) {
+  if (DEMO && !fs.existsSync(FILE_PATH)) {
+    const createdAt = new Date().toISOString();
+    const password = bcrypt.hashSync(DEMO_PASSWORD, 10);
+    const users: User[] = [
+      { id: "demo-creator", name: "Demo Creator", email: "creator@quor.demo", role: "creator", password, createdAt },
+      { id: "demo-clipper", name: "Demo Clipper", email: "clipper@quor.demo", role: "clipper", password, createdAt },
+      { id: "demo-admin", name: "Demo Admin", email: "admin@quor.demo", role: "admin", password, createdAt },
+    ];
+    db = {
+      users, creatorProfiles: { "demo-creator": { userId: "demo-creator", channelUrl: "", walletBalance: 0 } },
+      clipperProfiles: { "demo-clipper": { userId: "demo-clipper", upiId: "clipper@demo", kycStatus: "Verified", instagramHandle: "", youtubeHandle: "", kycDocUrl: "", kycAadhaar: "", kycPan: "" } },
+      campaigns: [], submissions: [], payoutRequests: [], walletHistory: [],
+    };
+    saveDb(db);
+  } else if (!fs.existsSync(FILE_PATH)) {
     const initialDb: DbSchema = {
       users: [
         {
@@ -957,6 +980,7 @@ const loadDb = (): DbSchema => {
       const raw = fs.readFileSync(FILE_PATH, "utf8");
       db = JSON.parse(raw);
     } catch (e) {
+      if (DEMO) throw new Error("Could not read the demo database. Keep a backup before resetting it.");
       console.error("Error reading db client", e);
       db = {
         users: [],
@@ -1008,7 +1032,8 @@ const loadDb = (): DbSchema => {
 
 const startServer = async () => {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT || 3000);
+  if (DEMO) loadDb();
 
   // Middleware for parsing JSON & cookies
   app.use(
@@ -1047,6 +1072,8 @@ const startServer = async () => {
   app.use(cors(corsOptions));
   app.options("*", cors(corsOptions));
 
+  app.get("/api/health", (_req, res) => res.json({ status: "ok", demo: DEMO }));
+
   // Set up API routes
   
   // Custom Auth Middleware representation
@@ -1073,6 +1100,7 @@ const startServer = async () => {
     }
 
     try {
+      if (!DEMO) {
       // 1. Try fetching from Supabase first to support new registrations
       const { data: user, error } = await supabase
         .from("users")
@@ -1117,6 +1145,7 @@ const startServer = async () => {
         };
         return next();
       }
+      }
     } catch (e) {
       console.error("authenticateUser Supabase error:", e);
     }
@@ -1145,7 +1174,8 @@ const startServer = async () => {
       }
     }
 
-    req.user = user;
+    const { password: _password, ...publicUser } = user;
+    req.user = publicUser;
     next();
   };
 
@@ -1218,6 +1248,13 @@ const startServer = async () => {
 
       const { name, email, password, role } = parsed.data;
 
+      if (!DEMO && process.env.OWNER_EMAIL?.toLowerCase() === email.toLowerCase()) {
+        return res.status(403).json({ error: "The owner account must be provisioned privately." });
+      }
+      if (DEMO && loadDb().users.some(u => u.email === email.toLowerCase())) {
+        return res.status(400).json({ error: "Email is already registered." });
+      }
+      if (!DEMO) {
       // 1. Check if email is already registered in Supabase
       const { data: existing, error: checkError } = await supabase
         .from("users")
@@ -1234,10 +1271,12 @@ const startServer = async () => {
         return res.status(400).json({ error: "Email is already registered." });
       }
 
-      const userId = "user-" + Math.random().toString(36).substring(2, 9);
+      }
+      const userId = "user-" + randomUUID();
       const hashedPassword = bcrypt.hashSync(password, 10);
       const createdAt = new Date().toISOString();
 
+      if (!DEMO) {
       // 2. Insert into Supabase users table
       const { error: insertError } = await supabase
         .from("users")
@@ -1257,6 +1296,7 @@ const startServer = async () => {
         return res.status(500).json({ error: "Failed to register user." });
       }
 
+      }
       // Also register inside local memory DB for safe local fallback parity
       const db = loadDb();
       db.users.push({
@@ -1272,6 +1312,7 @@ const startServer = async () => {
 
       // 3. Create profiles in Supabase and local DB
       if (role === "clipper") {
+        if (!DEMO) {
         const { error: profileErr } = await supabase
           .from("clipper_profiles")
           .insert([{
@@ -1288,6 +1329,7 @@ const startServer = async () => {
           console.warn("Supabase signup profile creation error:", profileErr);
         }
 
+        }
         db.clipperProfiles[userId] = {
           userId,
           upiId: "",
@@ -1299,6 +1341,7 @@ const startServer = async () => {
           kycPan: ""
         };
       } else if (role === "creator") {
+        if (!DEMO) {
         const { error: profileErr } = await supabase
           .from("creator_profiles")
           .insert([{
@@ -1310,6 +1353,7 @@ const startServer = async () => {
           console.warn("Supabase signup profile creation error:", profileErr);
         }
 
+        }
         db.creatorProfiles[userId] = {
           userId,
           channelUrl: "",
@@ -1356,8 +1400,10 @@ const startServer = async () => {
       }
       const { email, password } = parsed.data;
 
-      // 1. Query Supabase users table
-      const { data: user, error } = await supabase
+      // Share password, status, and audit handling across both modes.
+      const { data: user, error } = DEMO
+        ? { data: loadDb().users.find(u => u.email === email.toLowerCase()), error: null }
+        : await supabase
         .from("users")
         .select("*")
         .eq("email", email.toLowerCase())
@@ -1368,15 +1414,7 @@ const startServer = async () => {
         return res.status(500).json({ error: "Authentication service unavailable." });
       }
 
-      // Auto-bootstrap any OWNER_EMAIL login as Admin in Supabase
       const ownerEmail = process.env.OWNER_EMAIL;
-      if (user && ownerEmail && email.toLowerCase() === ownerEmail.toLowerCase() && user.role !== "admin") {
-        user.role = "admin";
-        await supabase
-          .from("users")
-          .update({ role: "admin" })
-          .eq("id", user.id);
-      }
 
       const isPasswordValid = user && bcrypt.compareSync(password, user.password);
       if (!user || !isPasswordValid) {
@@ -1406,10 +1444,18 @@ const startServer = async () => {
           return res.status(403).json({ error: `This account is SUSPENDED until ${untilDate.toLocaleString("en-IN")}. Reason: ${statusReason || "Temporary cool-off"}` });
         } else {
           // Lift suspension in Supabase
-          await supabase
-            .from("users")
-            .update({ status: "active", status_until: null, status_reason: "" })
-            .eq("id", user.id);
+          if (DEMO) {
+            const local = loadDb();
+            const account = local.users.find(account => account.id === user.id)!;
+            account.status = "active";
+            account.statusUntil = null;
+            account.statusReason = "";
+            saveDb(local);
+          } else {
+            await supabase.from("users")
+              .update({ status: "active", status_until: null, status_reason: "" })
+              .eq("id", user.id);
+          }
           user.status = "active";
           user.status_until = null;
           user.status_reason = "";
@@ -1473,10 +1519,14 @@ const startServer = async () => {
       kycAadhaar: "",
       kycPan: ""
     };
-    res.json({ user: req.user, profile });
+    res.json({ user: req.user, profile, balance: getDerivedClipperBalance(db, req.user.id) });
   });
 
   app.post("/api/clipper/profile", authenticateUser, (req: any, res) => {
+    if (req.user.role !== "clipper") return res.status(403).json({ error: "A clipper account is required." });
+    if (DEMO && (req.body?.kycAadhaar || req.body?.kycPan || req.body?.kycDocUrl)) {
+      return res.status(400).json({ error: "Do not upload identity documents in the demo." });
+    }
     const parsed = clipperProfileSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0].message });
@@ -1554,6 +1604,28 @@ const startServer = async () => {
     return res.status(400).json({ error: "Direct wallet credits are disabled for security. Please use the secure Razorpay Standard Checkout flow." });
   });
 
+  app.post("/api/demo/funds", authenticateUser, (req: any, res) => {
+    if (!DEMO) return res.status(404).json({ error: "Demo funding is disabled." });
+    if (req.user.role !== "creator") return res.status(403).json({ error: "A creator account is required." });
+    const parsed = z.object({ amountPaise: z.number().int().min(100).max(10_000_000) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Enter an amount from ₹1 to ₹100,000." });
+    const db = loadDb();
+    const profile = db.creatorProfiles[req.user.id];
+    if (!profile) return res.status(404).json({ error: "Creator profile not found." });
+    const amount = parsed.data.amountPaise / 100;
+    const id = randomUUID();
+    profile.walletBalance = (Math.round(profile.walletBalance * 100) + parsed.data.amountPaise) / 100;
+    const entry = recordLedgerEntry(db, {
+      referenceId: `demo-funds-${id}`, referenceType: "deposit", fromAccount: "Demo credits",
+      toAccount: `creator_wallet:${req.user.id}`, userId: req.user.id, amount, status: "completed",
+      description: "Simulated wallet top-up",
+    });
+    db.walletHistory.push({ id, userId: req.user.id, type: "deposit", amount, status: "Completed",
+      description: entry.description, createdAt: entry.createdAt });
+    saveDb(db);
+    res.status(201).json({ profile });
+  });
+
   app.get("/api/wallet/history", authenticateUser, (req: any, res) => {
     const db = loadDb();
     const history = db.walletHistory.filter(t => t.userId === req.user.id || (req.user.role === 'admin'));
@@ -1563,6 +1635,7 @@ const startServer = async () => {
   // --- STEP 4A PAYMENT AND KYC ENDPOINTS ---
 
   app.post("/api/payments/create-order", authenticateUser, async (req: any, res) => {
+    if (DEMO) return res.status(409).json({ error: "Use Add demo funds instead." });
     if (req.user.role !== "creator" && req.user.role !== "admin") {
       return res.status(403).json({ error: "Only authenticated creators can initiate payment orders." });
     }
@@ -1613,6 +1686,7 @@ const startServer = async () => {
   });
 
   app.post("/api/payments/verify", authenticateUser, async (req: any, res) => {
+    if (DEMO) return res.status(409).json({ error: "External payments are disabled in the demo." });
     const { orderId, paymentId, signature, amountPaise, currency } = req.body;
 
     if (!orderId || !paymentId || !signature) {
@@ -1838,6 +1912,7 @@ const startServer = async () => {
 
   // --- STANDARD RAZORPAY COMPATIBILITY ENDPOINTS ---
   app.post("/api/create-order", authenticateUser, async (req: any, res) => {
+    if (DEMO) return res.status(409).json({ error: "External payments are disabled in the demo." });
     const { amount, currency = "INR", receipt } = req.body;
     if (!amount || typeof amount !== "number" || amount < 100 || !Number.isInteger(amount)) {
       return res.status(400).json({ error: "Invalid payment amount: amount must be an integer >= 100 paise." });
@@ -1887,6 +1962,7 @@ const startServer = async () => {
   });
 
   app.post("/api/payments/webhook", async (req: any, res) => {
+    if (DEMO) return res.status(404).json({ error: "External payments are disabled in the demo." });
     try {
       const signature = req.headers["x-razorpay-signature"] as string;
       if (!signature) {
@@ -2429,13 +2505,26 @@ const startServer = async () => {
   // Clipper Submissions
   app.get("/api/submissions/my", authenticateUser, (req: any, res) => {
     const db = loadDb();
-    const subs = db.submissions.filter(s => s.clipperId === req.user.id);
+    const earnings: Record<string, number> = {};
+    for (const entry of db.financialLedger || []) {
+      if (entry.userId === req.user.id && entry.submissionId &&
+          entry.referenceType === "clipper_earning" && entry.status === "completed") {
+        earnings[entry.submissionId] = (earnings[entry.submissionId] || 0) + Math.round(entry.amount * 100);
+      }
+    }
+    const subs = db.submissions.filter(s => s.clipperId === req.user.id)
+      .map(sub => ({ ...sub, recordedEarnings: (earnings[sub.id] || 0) / 100 }));
     res.json(subs);
   });
 
   app.get("/api/campaigns/:campaignId/submissions", authenticateUser, (req: any, res) => {
     const { campaignId } = req.params;
     const db = loadDb();
+    const campaign = db.campaigns.find(c => c.id === campaignId);
+    if (!campaign) return res.status(404).json({ error: "Campaign not found." });
+    if (campaign.creatorId !== req.user.id && req.user.role !== "admin") {
+      return res.status(403).json({ error: "Only the campaign owner can view its submissions." });
+    }
     const subList = db.submissions.filter(s => s.campaignId === campaignId);
     res.json(subList);
   });
@@ -2583,7 +2672,7 @@ const startServer = async () => {
     if (status === "Approved" && !submission.approvedAt) {
       submission.approvedAt = new Date().toISOString();
       // Start initial mock view views
-      submission.views = Math.floor(Math.random() * 50) + 10;
+      submission.views = 0;
       submission.lastFetchedViews = new Date().toISOString();
     }
 
@@ -2725,7 +2814,10 @@ const startServer = async () => {
 
   app.post("/api/admin/kyc/:userId", authenticateUser, requireOwnerAdmin, (req: any, res) => {
     const { userId } = req.params;
-    const { status } = req.body; // Verified or Rejected
+    const { status } = req.body;
+    if (status !== "Verified" && status !== "Rejected") {
+      return res.status(400).json({ error: "Choose Verified or Rejected." });
+    }
 
     const db = loadDb();
     const profile = db.clipperProfiles[userId];
@@ -2773,11 +2865,11 @@ const startServer = async () => {
         referenceId: `payout-complete-${payoutId}`,
         referenceType: "withdrawal_completed",
         fromAccount: `clipper_pending_withdrawal:${payout.clipperId}`,
-        toAccount: "External (UPI)",
+        toAccount: DEMO ? "Demo payout record" : "External (UPI)",
         userId: payout.clipperId,
         amount: payout.amount,
         status: "completed",
-        description: `Withdrawal completed to UPI: ${payout.upiId}`
+        description: DEMO ? "Simulated payout completed (no transfer)" : "Payout marked completed by admin"
       });
 
       // Log wallet transaction for compatibility
@@ -3122,34 +3214,18 @@ const startServer = async () => {
     return { success: true, grossAmount: roundedCost };
   }
 
-  const executeViewTracking = () => {
+  // One deterministic settlement sample per approved clip. Not a real view provider.
+  app.post("/api/cron/track-views", authenticateUser, requireOwnerAdmin, (_req, res) => {
+    if (!DEMO) return res.status(404).json({ error: "Simulated views are disabled." });
     const db = loadDb();
-    let updatedCount = 0;
-    
-    db.submissions.forEach(sub => {
-      if (sub.status === "Approved") {
-        const campaign = db.campaigns.find(c => c.id === sub.campaignId);
-        if (campaign && campaign.status === "Active") {
-          const isBotRisk = Math.random() < 0.05; // 5% chance
-          const addedViews = isBotRisk ? 42000 : Math.floor(Math.random() * 1500) + 300;
-          
-          const result = processViewPayout(db, sub.id, addedViews, isBotRisk);
-          if (result.success) {
-            updatedCount++;
-          }
-        }
-      }
-    });
-
-    if (updatedCount > 0) {
-      saveDb(db);
+    let updatedClipsCount = 0;
+    for (const sub of db.submissions) {
+      if (sub.status !== "Approved") continue;
+      const result = processViewPayout(db, sub.id, 1000, false, `demo-${sub.id}`);
+      if (result.success) updatedClipsCount++;
     }
-    return updatedCount;
-  };
-
-  app.post("/api/cron/track-views", (req, res) => {
-    const ticks = executeViewTracking();
-    res.json({ message: "View tracking cron run successful.", updatedClipsCount: ticks });
+    if (updatedClipsCount) saveDb(db);
+    res.json({ message: updatedClipsCount ? "Demo views recorded." : "No unpaid approved demo clips.", updatedClipsCount });
   });
 
   // Submit Contact Form Secure Ticket
@@ -3604,11 +3680,12 @@ const startServer = async () => {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  app.listen(PORT, DEMO ? "127.0.0.1" : "0.0.0.0", () => {
     console.log(`QUOR server running on port ${PORT}`);
   });
 };
 
 startServer().catch(err => {
   console.error("Critical server failure", err);
+  process.exitCode = 1;
 });

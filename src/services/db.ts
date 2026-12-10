@@ -3,7 +3,7 @@ import path from "path";
 import { createClient } from "@supabase/supabase-js";
 import { DbSchema } from "../types.js";
 
-const FILE_PATH = path.join(process.cwd(), "database.json");
+const FILE_PATH = path.resolve(process.env.QUOR_DB_PATH || (process.env.QUOR_DEMO === "1" ? ".quor-demo/database.json" : "database.json"));
 
 const supabaseUrl = process.env.SUPABASE_URL || "https://placeholder-project.supabase.co";
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "placeholder-key";
